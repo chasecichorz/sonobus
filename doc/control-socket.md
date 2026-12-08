@@ -194,7 +194,8 @@ names are better for anything kept.
   `levels` event that often.
 
 `quit`
-: Answers, then quits a moment later.
+: Answers, then quits a moment later, also with the normal window open
+  (without asking; settings are saved as when the window is closed).
 
 ## Events
 

@@ -547,6 +547,8 @@ public:
                             hooks.connectWithInfo = [safeEditor](const AooServerConnectionInfo & info) {
                                 if (safeEditor != nullptr) safeEditor->connectWithInfo(info, false, false);
                             };
+                            // asked for by the controlling program: no "are you sure" (shutdown saves)
+                            hooks.quit = []() { JUCEApplicationBase::quit(); };
                             startControlServer(*sonoproc, std::move(hooks));
                         }
 
