@@ -27,6 +27,26 @@ intercepted, please keep that in mind. All audio is sent directly between users 
 
 
 
+# This fork: a control socket
+
+This fork (github.com/chasecichorz/sonobus) adds a local remote control to
+SonoBus, so another program can run and drive it, for example a window
+made for screen readers (Sona's SonoBus window), or a script:
+
+    sonobus --headless --control-socket default
+
+SonoBus then listens on `$XDG_RUNTIME_DIR/sonobus-control.sock`, which only
+your own user can open, and speaks line-delimited JSON: connect to a group,
+list the people in it with their volume, mute, solo and latency, change
+those, chat, set your microphone and monitoring, buffers, recording, setups
+and the audio device, and get events when people join and leave or write.
+It works with the normal window open too. The full description is in
+[doc/control-socket.md](doc/control-socket.md).
+
+It also builds `sonobus-aooserver`, the connection server on its own, for
+groups that meet on a local network. Build everything with Nix:
+`nix build github:chasecichorz/sonobus`.
+
 # Installing
 
 ## Windows and Mac

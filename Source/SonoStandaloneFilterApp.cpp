@@ -58,6 +58,7 @@ extern juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter();
 #include "SonoLookAndFeel.h"
 
 #include "SonobusPluginEditor.h"
+#include "ControlServer.h"
 
 #if JUCE_ANDROID
 #include "android/SonoBusActivity.h"
@@ -66,6 +67,14 @@ extern juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter();
   #include "juce_audio_devices/native/juce_HighPerformanceAudioHelpers_android.h"
 #endif
 
+#endif
+
+#if JUCE_LINUX || JUCE_MAC || JUCE_BSD
+#include <csignal>
+// headless: SIGTERM or SIGINT asks for a normal quit (checked by a timer),
+// so settings are saved and the control socket file is removed
+static std::atomic<bool> sonoTerminationRequested { false };
+static void sonoHandleTerminationSignal (int) { sonoTerminationRequested = true; }
 #endif
 
 namespace juce
@@ -126,6 +135,11 @@ public:
     bool doHeadless = false;
     String loadSetupFilename;
     String cmdlineArgUrl;
+    bool useControlSocket = false;
+    String controlSocketPath; // empty: the default path
+
+    // local remote control (doc/control-socket.md), only when asked for
+    std::unique_ptr<ControlServer> controlServer;
 
     virtual StandalonePluginHolder* createHeadlessPlugin ()
     {
@@ -315,6 +329,9 @@ public:
         const String loadSetupSpec("-l|--load-setup");
         const String loadSetupSpecDesc("-l|--load-setup <setup-filename>");
 
+        const String controlSocketSpec("--control-socket");
+        const String controlSocketSpecDesc("--control-socket <path|default>");
+
         
 
         app.addCommand ({ helpSpec, helpSpec, TRANS("Prints the list of commands"), {}, nullptr });
@@ -352,7 +369,13 @@ public:
 
         app.addCommand ({ headlessSpec, headlessSpecDesc,
             TRANS("If specified, no GUI will be used and the application will be run headless."),
-            TRANS("You'll need to use other command-line options to connect to a group... eventually there will be an OSC remote control interface."),
+            TRANS("Use --group to connect at launch, or --control-socket to control it from another program."),
+            nullptr
+        });
+
+        app.addCommand ({ controlSocketSpec, controlSocketSpecDesc,
+            TRANS("Listen for remote-control commands (line-delimited JSON) on a local Unix socket."),
+            TRANS("Only your own user can connect. \"default\" means $XDG_RUNTIME_DIR/sonobus-control.sock. See doc/control-socket.md for the commands."),
             nullptr
         });
 
@@ -413,13 +436,38 @@ public:
             loadSetupFilename = setupfile;
         }
 
+        // --control-socket PATH  or  --control-socket=PATH  (JUCE's own option
+        // parsing only knows the second form for long options)
+        for (int i = 0; i < arglist.arguments.size(); ++i) {
+            auto argtext = arglist.arguments[i].text;
+            String sockpath;
+            if (argtext == controlSocketSpec) {
+                if (i + 1 < arglist.arguments.size() && !arglist.arguments[i + 1].text.startsWith("-")) {
+                    sockpath = arglist.arguments[i + 1].text;
+                    arglist.arguments.remove(i + 1);
+                }
+            }
+            else if (argtext.startsWith(controlSocketSpec + "=")) {
+                sockpath = argtext.fromFirstOccurrenceOf("=", false, false);
+            }
+            else {
+                continue;
+            }
+            arglist.arguments.remove(i);
+            useControlSocket = true;
+            if (sockpath.isNotEmpty() && sockpath != "default") {
+                controlSocketPath = File::getCurrentWorkingDirectory().getChildFile(sockpath).getFullPathName();
+            }
+            break;
+        }
+
 
         if (arglist.removeOptionIfFound(headlessSpec)) {
 
             doHeadless = true;
 
-            if (!doInitialConnect) {
-                std::cout << TRANS("Error: you need to specify a group to connect to for headless operation right now... eventually there will be an OSC interface.") << std::endl;
+            if (!doInitialConnect && !useControlSocket) {
+                std::cout << TRANS("Error: for headless operation, specify a group to connect to (--group) or a control socket (--control-socket).") << std::endl;
                 doImmediateQuit = true;
             }
         }
@@ -480,6 +528,26 @@ public:
                             // handle the last arg as a connect URL
                             sonoeditor->handleURL(cmdlineArgUrl);
 #endif
+                        }
+
+                        if (useControlSocket) {
+                            Component::SafePointer<SonobusAudioProcessorEditor> safeEditor (sonoeditor);
+                            ControlServer::Hooks hooks;
+                            hooks.deviceManager = &mainWindow->getDeviceManager();
+                            hooks.loadSetup = [safeEditor](const File & file) {
+                                return safeEditor != nullptr && safeEditor->loadSettingsFromFile(file);
+                            };
+                            hooks.saveState = [this]() {
+                                if (mainWindow != nullptr) {
+                                    mainWindow->pluginHolder->savePluginState();
+                                    mainWindow->pluginHolder->saveAudioDeviceState();
+                                }
+                                appProperties.saveIfNeeded();
+                            };
+                            hooks.connectWithInfo = [safeEditor](const AooServerConnectionInfo & info) {
+                                if (safeEditor != nullptr) safeEditor->connectWithInfo(info, false, false);
+                            };
+                            startControlServer(*sonoproc, std::move(hooks));
                         }
 
                         if (loadSetupFilename.isNotEmpty()) {
@@ -546,6 +614,33 @@ public:
                 }
 
 
+                if (useControlSocket) {
+                    ControlServer::Hooks hooks;
+                    hooks.deviceManager = &pluginHolder->deviceManager;
+                    hooks.loadSetup = [this](const File & file) { return loadSettingsFromFile(file); };
+                    hooks.saveState = [this]() {
+                        if (pluginHolder != nullptr) {
+                            pluginHolder->savePluginState();
+                            pluginHolder->saveAudioDeviceState();
+                        }
+                        appProperties.saveIfNeeded();
+                    };
+                    hooks.quit = []() { JUCEApplicationBase::quit(); };
+
+                    if (!startControlServer(*sonoproc, std::move(hooks)) && !doInitialConnect) {
+                        // nothing to do without a way to be controlled
+                        setApplicationReturnValue(1);
+                        quit();
+                        return;
+                    }
+                }
+
+#if JUCE_LINUX || JUCE_MAC || JUCE_BSD
+                std::signal (SIGTERM, sonoHandleTerminationSignal);
+                std::signal (SIGINT, sonoHandleTerminationSignal);
+                startTimer (250);
+#endif
+
                 if (doInitialConnect) {
                     DBG("CONNECTING HEADLESS INITIAL");
                     sonoproc->connectToServer(cmdlineConnInfo.serverHost, cmdlineConnInfo.serverPort, cmdlineConnInfo.userName, cmdlineConnInfo.userPassword);
@@ -571,6 +666,19 @@ public:
 
     }
 
+
+    bool startControlServer(SonobusAudioProcessor & proc, ControlServer::Hooks hooks)
+    {
+        controlServer = std::make_unique<ControlServer>(proc, controlSocketPath, std::move(hooks));
+        String err;
+        if (!controlServer->start(err)) {
+            std::cerr << "Control socket not started: " << err << std::endl;
+            controlServer.reset();
+            return false;
+        }
+        std::cout << "Control socket: " << controlServer->getSocketPath() << std::endl;
+        return true;
+    }
 
     bool loadSettingsFromFile(const File & file)
     {
@@ -665,6 +773,13 @@ public:
 
     void timerCallback() override
     {
+#if JUCE_LINUX || JUCE_MAC || JUCE_BSD
+        if (sonoTerminationRequested.load()) {
+            stopTimer();
+            quit();
+            return;
+        }
+#endif
 #if JUCE_ANDROID
         DBG("setting foreground service active");
         setAndroidForegroundServiceActive(true);
@@ -675,6 +790,13 @@ public:
     void shutdown() override
     {
         //DBG("shutdown");
+        controlServer = nullptr; // before the processor goes away
+
+        if (useControlSocket && pluginHolder != nullptr) {
+            // headless and remote-controlled: keep what was changed, as the window does
+            pluginHolder->savePluginState();
+            pluginHolder->saveAudioDeviceState();
+        }
         if (mainWindow.get() != nullptr) {
             mainWindow->pluginHolder->savePluginState();
             mainWindow->pluginHolder->saveAudioDeviceState();

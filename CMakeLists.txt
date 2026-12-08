@@ -249,6 +249,8 @@ function(sono_add_custom_plugin_target target_name product_name formats is_instr
         Source/ChannelGroupsView.cpp
         Source/ChannelGroupsView.h
         Source/ChatView.cpp
+        Source/ControlServer.cpp
+        Source/ControlServer.h
         Source/ChatView.h
         Source/CompressorView.h
         Source/ConnectView.cpp
@@ -629,3 +631,31 @@ sono_add_custom_plugin_target(SonoBus SonoBus "${FormatsToBuild}" FALSE  "NBus")
 # add VSTi target
 sono_add_custom_plugin_target(SonoBusInst "SonoBusInstrument" "VST3" TRUE  "IBus")
 
+
+
+# sonobus-aooserver: a small stand-alone connection server (tools/aooserver),
+# for groups on a local network or a private machine. Linux only for now.
+if (UNIX AND NOT APPLE)
+    add_executable(aooserver
+        tools/aooserver/main.cpp
+        deps/aoo/lib/src/client.cpp
+        deps/aoo/lib/src/codec_opus.cpp
+        deps/aoo/lib/src/codec_pcm.cpp
+        deps/aoo/lib/src/common.cpp
+        deps/aoo/lib/src/net_utils.cpp
+        deps/aoo/lib/src/server.cpp
+        deps/aoo/lib/src/sink.cpp
+        deps/aoo/lib/src/source.cpp
+        deps/aoo/lib/src/sync.cpp
+        deps/aoo/lib/src/time.cpp
+        deps/aoo/deps/md5/md5.c
+        deps/aoo/deps/oscpack/osc/OscOutboundPacketStream.cpp
+        deps/aoo/deps/oscpack/osc/OscPrintReceivedElements.cpp
+        deps/aoo/deps/oscpack/osc/OscReceivedElements.cpp
+        deps/aoo/deps/oscpack/osc/OscTypes.cpp)
+    target_include_directories(aooserver PRIVATE deps/aoo/lib deps/aoo/deps)
+    target_compile_definitions(aooserver PRIVATE USE_CODEC_OPUS=1 AOO_TIMEFILTER_CHECK=0 AOO_STATIC)
+    target_compile_features(aooserver PRIVATE cxx_std_17)
+    find_package(Threads REQUIRED)
+    target_link_libraries(aooserver PRIVATE opus Threads::Threads)
+endif()
